@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 #SBATCH -p instruction
-#SBATCH -t 0-01:00:00
+#SBATCH -t 0-00:30:00
 #SBATCH -J hw07-task1
 #SBATCH -o task1.out
 #SBATCH -e task1.err
