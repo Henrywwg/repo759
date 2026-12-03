@@ -1,7 +1,11 @@
-#include "matmul.h"
+#include "matmul.cuh"
 
 __global__ void matmul_kernel(const int *A, const int *B, int *C, unsigned int n,
                               unsigned int block_dim){
+
+    // We're a singlel tile :3
+    int row = blockIdx.y * block_dim + threadIdx.y;
+    int col = blockIdx.x * block_dim + threadIdx.x;
 
     // Dynamic shared memory, split into three regions:
     // 1. tile_a: block_dim * block_dim elements for matrix A
@@ -10,43 +14,38 @@ __global__ void matmul_kernel(const int *A, const int *B, int *C, unsigned int n
     extern __shared__ int shared_mem[];
     int *tile_a = shared_mem;
     int *tile_b = tile_a + (block_dim * block_dim);
-
-    // Fill shared mem
-    for (unsigned int i = threadIdx.x; i < block_dim * block_dim; i += blockDim.x) {
-        unsigned int row = i / block_dim;
-        unsigned int col = i % block_dim;
-
-        unsigned int global_row = blockIdx.y * block_dim + row;
-        unsigned int global_col = blockIdx.x * block_dim + col;
-
-        if (global_row < n && global_col < n) {
-            tile_a[row * block_dim + col] = A[global_row * n + global_col];
-            tile_b[row * block_dim + col] = B[global_row * n + global_col];
-        } else {
-            tile_a[row * block_dim + col] = 0;
-            tile_b[row * block_dim + col] = 0;
-        }
-    }
-
-    unsigned int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= n * n) return;
-
-    unsigned int row = idx / n;
-    unsigned int col = idx % n;
-
     int sum = 0;
-    for (unsigned int k = 0; k < n; ++k) {
-        sum += tile_a[row * block_dim + k] * tile_b[k * block_dim + col];
-    }
-    
-    // Syncthreads
-    cudaDeviceSynchronize();
 
-    // Copy back to main mem
-    if (row < n && col < n) {
+    // Stride through matrices in bd increments
+    for (unsigned int i = 0; i < n; i += block_dim) {
+        // Load tile from matrix A into shared memory
+        if ((threadIdx.x + i < n) && (row < n)) {
+            tile_a[threadIdx.y * block_dim + threadIdx.x] = A[row * n + i + threadIdx.x];
+        } else {
+            tile_a[threadIdx.y * block_dim + threadIdx.x] = 0;
+        }
+
+        // Load tile from matrix B into shared memory
+        if ((col < n) && (threadIdx.y + i < n)) {
+            tile_b[threadIdx.y * block_dim + threadIdx.x] = B[(i + threadIdx.y) * n + col];
+        } else {
+            tile_b[threadIdx.y * block_dim + threadIdx.x] = 0;
+        }
+        __syncthreads();
+
+        for (unsigned int j = 0; j < block_dim; j++) {
+            sum += tile_a[threadIdx.y * block_dim + j] * tile_b[j * block_dim + threadIdx.x];
+        }
+
+        // Kitchen sink
+        __syncthreads();
+
+    }
+
+    // If output pixel is in bounds, write its value to global memory
+    if ((row < n) && (col < n)) {
         C[row * n + col] = sum;
     }
-
 
 }
 
@@ -66,7 +65,18 @@ __global__ void matmul_kernel(const double *A, const double *B, double *C, unsig
 
 __host__ void matmul_1(const int *A, const int *B, int *C, unsigned int n,
                        unsigned int block_dim){
+    
+    // Launch the kernel
+    dim3 grid_dim((n + block_dim - 1) / block_dim, (n + block_dim - 1) / block_dim);
+    dim3 block_dim3(block_dim, block_dim);
 
+    matmul_kernel<<<grid_dim, block_dim3>>>(A, B, C, n, block_dim);
+
+    // Syncthreads
+    cudaDeviceSynchronize();
+
+
+    
 }
 
 __host__ void matmul_2(const float *A, const float *B, float *C, unsigned int n,
